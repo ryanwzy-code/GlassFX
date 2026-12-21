@@ -45,7 +45,7 @@ cat > "$CONTENTS/Info.plist" << 'EOF'
 	<key>CFBundlePackageType</key>
 	<string>eFKT</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.0.1</string>
 	<key>CFBundleSignature</key>
 	<string>FXTC</string>
 	<key>CFBundleSupportedPlatforms</key>
@@ -53,7 +53,7 @@ cat > "$CONTENTS/Info.plist" << 'EOF'
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>1.0.0</string>
+	<string>1.0.1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 </dict>

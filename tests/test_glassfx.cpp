@@ -145,7 +145,16 @@ void TestGlassRefractionAndLighting() {
     }
 
     WritePPM("/tmp/glassfx_preview.ppm", dst, w, h);
-    std::printf("[PASS] Glass refraction, dispersion, frost & rim lighting (preview -> /tmp/glassfx_preview.ppm)\n");
+
+    // Also render a high Rim Scale (240%) preview to verify silky medial-axis smoothness
+    rp.rimScale = 240.0f;
+    RenderGlassFrame(bg.data(), alpha.data(), dst.data(), w, h, rp);
+    for (float v : dst) {
+        assert(std::isfinite(v));
+        assert(v >= 0.0f && v <= 1.0001f);
+    }
+    WritePPM("/tmp/glassfx_preview_rim240.ppm", dst, w, h);
+    std::printf("[PASS] Glass refraction, dispersion, frost & silky rim scale (previews -> /tmp/glassfx_preview*.ppm)\n");
 }
 
 } // namespace

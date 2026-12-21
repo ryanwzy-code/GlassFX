@@ -6,7 +6,7 @@ Documentation: [GlassFX on Notion](https://app.notion.com/p/43d410167c658193b038
 
 ## Install
 
-1. Download [`GlassFX-v1.0.0-macOS-arm64.zip`](https://github.com/ryanwzy-code/GlassFX/releases/latest/download/GlassFX-v1.0.0-macOS-arm64.zip), or open [Releases](https://github.com/ryanwzy-code/GlassFX/releases).
+1. Download [`GlassFX-v1.0.1-macOS-arm64.zip`](https://github.com/ryanwzy-code/GlassFX/releases/latest/download/GlassFX-v1.0.1-macOS-arm64.zip), or open [Releases](https://github.com/ryanwzy-code/GlassFX/releases).
 2. Unzip it and copy `GlassFX.plugin` into `/Applications/Adobe After Effects <version>/Plug-ins/Effects/`.
 3. Quit After Effects completely, reopen it, and search for **GlassFX**.
 
@@ -55,7 +55,7 @@ Supported shapes include Rectangle (with Roundness), Ellipse, Polystar (Polygon 
 
 ## 下载安装
 
-1. 下载 [`GlassFX-v1.0.0-macOS-arm64.zip`](https://github.com/ryanwzy-code/GlassFX/releases/latest/download/GlassFX-v1.0.0-macOS-arm64.zip)，或打开 [Releases](https://github.com/ryanwzy-code/GlassFX/releases)。
+1. 下载 [`GlassFX-v1.0.1-macOS-arm64.zip`](https://github.com/ryanwzy-code/GlassFX/releases/latest/download/GlassFX-v1.0.1-macOS-arm64.zip)，或打开 [Releases](https://github.com/ryanwzy-code/GlassFX/releases)。
 2. 解压得到 `GlassFX.plugin`，复制到 `/Applications/Adobe After Effects <版本>/Plug-ins/Effects/`。
 3. 完全退出 After Effects 再打开，在效果菜单里搜索 **GlassFX**。
 

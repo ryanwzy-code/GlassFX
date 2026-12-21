@@ -22,6 +22,12 @@ inline float SmoothStep(float e0, float e1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// C2-continuous quintic smootherstep (zero 1st and 2nd derivative at endpoints -> no visible bevel ring)
+inline float SmootherStep(float e0, float e1, float x) {
+    float t = Clamp01((x - e0) / std::max(1e-6f, e1 - e0));
+    return Clamp01(t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f));
+}
+
 // Adaptive cubic Bezier flattening into polyline points
 void FlattenCubicBezier(
     Vec2 p0, Vec2 p1, Vec2 p2, Vec2 p3,
@@ -205,6 +211,30 @@ void BoxBlurScalar(
             int subIdx = std::max(y - radius, 0);
             sum += tmp[static_cast<size_t>(addIdx) * w + x]
                  - tmp[static_cast<size_t>(subIdx) * w + x];
+        }
+    }
+}
+
+// Smooth 3-pass separable Gaussian approximation on a 1-channel scalar buffer
+void GaussianBlurScalar(
+    std::vector<float>& buf, std::vector<float>& tmp,
+    int w, int h, float sigmaPx)
+{
+    if (sigmaPx < 0.35f || w <= 0 || h <= 0) return;
+    float idealW = std::sqrt(4.0f * sigmaPx * sigmaPx + 1.0f);
+    int wl = static_cast<int>(std::floor(idealW));
+    if (wl % 2 == 0) --wl;
+    wl = std::max(1, wl);
+    int wu = wl + 2;
+    float mIdeal = (12.0f * sigmaPx * sigmaPx - 3.0f * wl * wl - 12.0f * wl - 9.0f)
+                 / (-4.0f * wl - 4.0f);
+    int m = std::clamp(static_cast<int>(std::round(mIdeal)), 0, 3);
+
+    for (int pass = 0; pass < 3; ++pass) {
+        int boxW = (pass < m) ? wl : wu;
+        int r = boxW / 2;
+        if (r > 0) {
+            BoxBlurScalar(buf, tmp, w, h, r);
         }
     }
 }
@@ -680,11 +710,13 @@ void RenderGlassFrame(
 
     // Bevel rim width in pixels (default ~38px at 100% full-res HD)
     const float rimWidthPx = std::max(2.0f, 38.0f * effectScale * rimScale);
-    // Peak refraction offset in pixels
-    const float maxRefractPx = (26.0f * depthNorm + 22.0f * splayNorm) * effectScale;
+    // Peak refraction offset in pixels (scales gently with rimScale so wider rims stay smooth)
+    const float rimRefractBoost = 0.75f + 0.25f * std::sqrt(rimScale);
+    const float maxRefractPx = (26.0f * depthNorm + 22.0f * splayNorm) * effectScale * rimRefractBoost;
 
-    // 3. Compute ROI for SDF (pad by 4px so border normals are exact)
-    const int sdfPad = 4;
+    // 3. Compute ROI for SDF (pad generously so Gaussian-smoothed normals never clip at ROI edge)
+    const float sdfSigma = std::clamp(rimWidthPx * 0.14f, 1.25f, 20.0f);
+    const int sdfPad = std::max(6, static_cast<int>(std::ceil(sdfSigma * 2.5f)) + 2);
     const int sx0 = std::max(0, minX - sdfPad);
     const int sy0 = std::max(0, minY - sdfPad);
     const int sx1 = std::min(width - 1, maxX + sdfPad);
@@ -695,11 +727,11 @@ void RenderGlassFrame(
     std::vector<float> sdf;
     ComputeInteriorDistanceROI(shapeAlpha, width, height, sx0, sy0, sdfW, sdfH, sdf);
 
-    // Lightly smooth the SDF to eliminate any polygonal corner normal discontinuities
+    // 3-pass Gaussian smoothing of the SDF scaled with rimWidthPx:
+    // eliminates Voronoi/medial-axis creases and corner kinks even at high Rim Scale (200%-400%)
     std::vector<float> sdfSmooth = sdf;
     std::vector<float> sdfTmp;
-    int smoothRad = std::clamp(static_cast<int>(std::round(2.0f * effectScale)), 1, 6);
-    BoxBlurScalar(sdfSmooth, sdfTmp, sdfW, sdfH, smoothRad);
+    GaussianBlurScalar(sdfSmooth, sdfTmp, sdfW, sdfH, sdfSigma);
 
     // 4. Prepare frosted background ROI (if Frost > 0)
     const int blurPad = static_cast<int>(std::ceil(maxRefractPx + frostSigma * 3.0f + 16.0f));
@@ -750,7 +782,14 @@ void RenderGlassFrame(
             if (alpha <= 0.002f) continue;
 
             const int rx = x - sx0;
-            const float dRaw = sdf[static_cast<size_t>(ry) * sdfW + rx];
+            const size_t sdfIdx = static_cast<size_t>(ry) * sdfW + rx;
+            const float dRaw    = sdf[sdfIdx];
+            const float dSmooth = sdfSmooth[sdfIdx];
+
+            // Keep exact silhouette distance right at the 0..3px outer edge,
+            // smoothly transition to Gaussian-smoothed distance inward to prevent corner/medial kinks
+            float edgeBlend = SmoothStep(0.0f, std::min(6.0f, rimWidthPx * 0.25f), dRaw);
+            float dEff = dRaw * (1.0f - edgeBlend) + std::max(dRaw * 0.35f, dSmooth) * edgeBlend;
 
             // Sobel 3x3 gradient on smoothed SDF (points inward toward shape center)
             int xm = std::max(0, rx - 1);
@@ -770,21 +809,25 @@ void RenderGlassFrame(
             float gx = (dTR + 2.0f * dR + dBR) - (dTL + 2.0f * dL + dBL);
             float gy = (dBL + 2.0f * dB + dBR) - (dTL + 2.0f * dT + dTR);
             float gLen = std::sqrt(gx * gx + gy * gy);
+            // Softly attenuate gradient near medial-axis ridges (where opposite walls cancel out)
+            // Sobel on a unit-slope SDF has gLen ~= 8.0 on clean walls and drops to 0 at the spine.
+            float gWeight = SmoothStep(0.0f, 4.5f, gLen);
             if (gLen > 1e-5f) {
-                gx /= gLen;
-                gy /= gLen;
+                float invG = gWeight / gLen;
+                gx *= invG;
+                gy *= invG;
             } else {
                 gx = 0.0f;
                 gy = 0.0f;
             }
 
-            // Normalized distance through the rim [0 = outer edge, 1 = flat interior]
-            float t = Clamp01(dRaw / rimWidthPx);
-            float oneMinusT = 1.0f - t;
+            // C2-continuous normalized bevel profile [1 = outer edge, 0 = flat interior]
+            // Quintic SmootherStep guarantees zero 1st & 2nd derivative at t = 1 (no visible ring!)
+            float t = Clamp01(dEff / rimWidthPx);
+            float smoothFalloff = Clamp01(1.0f - SmootherStep(0.0f, 1.0f, t));
 
-            // Curved glass dome slope: steepest at the rim (t -> 0), smoothly 0 in flat interior (t -> 1)
-            float rimProfile = std::pow(oneMinusT, bevelPower);
-            // Smooth slope magnitude (capped so it never blows up at t = 0)
+            // Curved glass dome slope: steepest near edge, silk-smoothly flattens into interior
+            float rimProfile = std::pow(smoothFalloff, bevelPower * 0.65f);
             float slope = rimProfile * (1.25f * depthNorm + 0.85f * splayNorm);
 
             // 3D outward-facing glass surface normal (outward = -inward gradient)
@@ -796,15 +839,15 @@ void RenderGlassFrame(
             ny *= nInvLen;
             nz *= nInvLen;
 
-            // Rim refraction displacement (pulls background inward/outward across curved bevel)
+            // Rim refraction displacement (pulls background smoothly across curved bevel)
             float refractMag = maxRefractPx * rimProfile * (0.35f + 0.65f * std::hypot(nx, ny));
             float rimDispX = -gx * refractMag;
             float rimDispY = -gy * refractMag;
 
             // Interior optical magnification relative to shape centroid
-            float magWeight = SmoothStep(0.0f, 0.35f, t);
-            float magDispX = -(static_cast<float>(x) - centroidX) * magFactor * (0.25f + 0.75f * magWeight);
-            float magDispY = -(static_cast<float>(y) - centroidY) * magFactor * (0.25f + 0.75f * magWeight);
+            float magWeight = SmootherStep(0.0f, 0.55f, t);
+            float magDispX = -(static_cast<float>(x) - centroidX) * magFactor * (0.20f + 0.80f * magWeight);
+            float magDispY = -(static_cast<float>(y) - centroidY) * magFactor * (0.20f + 0.80f * magWeight);
 
             // Sample RGB (with chromatic dispersion along rim refraction vector)
             float glassRGB[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -838,25 +881,26 @@ void RenderGlassFrame(
 
             // Physical Liquid-Glass Rim Lighting
             if (lightInt > 0.001f) {
-                // 1) Crisp key-side specular catchlight on the curved bevel
+                // 1) Broad silky specular catchlight across the curved bevel
                 float ndoth = std::max(0.0f, nx * hx + ny * hy + nz * hz);
-                float rimMask = SmoothStep(0.0f, 0.06f, oneMinusT) * std::pow(oneMinusT, 1.6f);
-                float specKey = std::pow(ndoth, 18.0f) * rimMask;
+                float bevelMask = smoothFalloff * smoothFalloff;
+                float specKey = std::pow(ndoth, 16.0f) * bevelMask;
 
-                // 2) Directional grazing edge highlight (strongest right along outer rim)
-                float edgeBand = std::pow(oneMinusT, 4.5f);
+                // 2) Crisp grazing edge highlight that stays refined even at large Rim Scale
+                float crispRimPx = std::max(2.5f, (6.0f + 5.0f * std::sqrt(rimScale)) * effectScale);
+                float edgeBand = std::exp(-dRaw / crispRimPx) * gWeight;
                 float dirFront = std::max(0.0f, -(gx * lx + gy * ly)); // faces light
                 float dirBack  = std::max(0.0f,  (gx * lx + gy * ly)); // opposite transmitted caustic rim
-                float keyEdge      = std::pow(dirFront, 1.8f) * edgeBand * 0.75f;
-                float oppositeEdge = std::pow(dirBack,  2.2f) * edgeBand * 0.42f;
+                float keyEdge      = std::pow(dirFront, 1.8f) * edgeBand * 0.72f;
+                float oppositeEdge = std::pow(dirBack,  2.2f) * edgeBand * 0.40f;
 
                 // 3) Subtle Fresnel glass rim sheen around the entire perimeter
-                float fresnel = std::pow(1.0f - nz, 2.2f) * edgeBand * 0.28f;
+                float fresnel = std::pow(1.0f - nz, 2.0f) * (0.55f * edgeBand + 0.45f * bevelMask) * 0.30f;
 
                 // Subtle frosted body lift so frosted glass catches ambient light naturally
                 float bodyLift = (useFrost ? 0.035f : 0.012f) * lightInt;
 
-                float totalLight = lightInt * (specKey * 0.90f + keyEdge + oppositeEdge + fresnel) + bodyLift;
+                float totalLight = lightInt * (specKey * 0.85f + keyEdge + oppositeEdge + fresnel) + bodyLift;
 
                 // Soft highlight rolloff (screen-like blend so highlights stay luminous without harsh clipping)
                 for (int ch = 0; ch < 3; ++ch) {

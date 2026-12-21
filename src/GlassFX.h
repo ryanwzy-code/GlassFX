@@ -9,7 +9,7 @@ constexpr const char* kPluginURL       = "https://github.com/ryanwzy-code/GlassF
 
 constexpr int kMajorVersion = 1;
 constexpr int kMinorVersion = 0;
-constexpr int kBugVersion   = 0;
+constexpr int kBugVersion   = 1;
 
 enum ParamID : int {
     PARAM_INPUT = 0,
